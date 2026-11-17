@@ -40,9 +40,15 @@ Upstream quirks this layer absorbs:
     full, the rest as {id, kind, policy} stubs -> hydrate via /tracks?ids=.
 
 Block fallback: if the pod's own IP is ever refused (403 / 429 / non-JSON on
-calls that normally answer), the worker thread switches to a sticky
-residential exit (config.SOUNDCLOUD_FALLBACK_PROXY_COUNTRY) for
-config.SOUNDCLOUD_DIRECT_COOLDOWN seconds, rotating exits on repeat blocks.
+calls that normally answer), the worker thread moves one fallback step down
+for config.SOUNDCLOUD_DIRECT_COOLDOWN seconds: since 2026-11-11 first to the
+shared gateway (config.SOUNDCLOUD_FALLBACK_EXIT = "gateway",
+exit_gateway.py: a fresh gateway address on nearly every request; the numbers
+are in config.py's SoundCloud block), and only when that is refused too to
+a sticky residential exit (config.SOUNDCLOUD_FALLBACK_PROXY_COUNTRY),
+rotating exits on repeat blocks. A call the gateway keeps failing WITHOUT a
+refusal (the gateway's own errors, a timeout, 5xx) makes its last retry on
+the residential exit, for that call only.
 A patchright pool was NOT built: nothing on api-v2 needs a browser today,
 and the SSR hydration of any page (track/user pages embed `sound` / `user`)
 is the next fallback if api-v2 itself is ever closed.
@@ -53,7 +59,7 @@ Failure taxonomy (scraper_errors, mapped to HTTP by route_glue):
   SoundCloudBadRequest     upstream 400, garbled cursor        — never retried
   SoundCloudNotFound       404 / private / deleted            — never retried
 """
-import json
+import fastjson
 import os
 import re
 import sys
@@ -65,7 +71,9 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
+import egress
 from scraper_errors import BadRequest, Blocked, NotFound, UpstreamError
+from scraper_utils import debug, fanout, sessions
 
 SITE = "https://soundcloud.com"
 API = "https://api-v2.soundcloud.com"
@@ -81,11 +89,11 @@ _BUNDLE_ID_RE = re.compile(r'client_id\s*[:=]\s*"([A-Za-z0-9]{32})"')
 
 PAGE_HEADERS = {
     "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "accept-language": "en-US,en;q=0.9",
+    "accept-language": egress.site_accept_language("soundcloud"),
 }
 API_HEADERS = {
     "accept": "application/json, text/javascript, */*; q=0.01",
-    "accept-language": "en-US,en;q=0.9",
+    "accept-language": egress.site_accept_language("soundcloud"),
     "origin": SITE,
     "referer": SITE + "/",
 }
@@ -112,58 +120,88 @@ class _ClientIdRejected(SoundCloudUpstreamError):
 
 
 # ---- sessions ---------------------------------------------------------------------
-# One curl session per worker thread (a curl handle must not be shared). A
-# thread whose direct egress got blocked moves to a residential exit until
-# `until`, then goes back to direct.
+# One session per worker thread (a curl handle must not be shared;
+# egress.new_session: curl_cffi, or the gateway exit's look-alike). A thread
+# whose direct egress got blocked moves down the fallback steps (the gateway
+# exit, then a residential exit) until `proxy_until`, then goes back to
+# direct.
 _local = threading.local()
+
+
+def _gateway_step(step):
+    """True when fallback step `step` is the gateway exit with another exit
+    configured behind it."""
+    exits = config.soundcloud_fallback_exits()
+    return 0 < step < len(exits) and bool(config.gateway_exit(exits[step - 1]))
+
+
+def _step():
+    """This thread's fallback step: 0 = the configured exit (the server's
+    own IP), 1, 2 = config.soundcloud_fallback_proxy(step) while its
+    cooldown runs; one step past the gateway for the last retry of a call
+    the gateway keeps failing (_retry_fresh)."""
+    step = getattr(_local, "step", 1) if getattr(_local, "proxy_until", 0) > time.time() else 0
+    if getattr(_local, "past_gateway", False) and _gateway_step(step):
+        step += 1
+    return step
 
 
 def _session():
     sess = getattr(_local, "session", None)
-    via_proxy = getattr(_local, "proxy_until", 0) > time.time()
-    if sess is not None and getattr(sess, "_sc_proxied", False) != via_proxy:
+    step = _step()
+    if sess is not None and getattr(sess, "_sc_step", 0) != step:
         _drop_session()
         sess = None
     if sess is None:
-        from curl_cffi import requests as curl_requests
-        sess = curl_requests.Session(impersonate=IMPERSONATE)
-        proxy = config.soundcloud_proxy() or (config.soundcloud_fallback_proxy() if via_proxy else None)
-        if proxy:
-            sess.proxies = {"http": proxy, "https": proxy}
-        sess._sc_proxied = via_proxy
+        proxy = config.soundcloud_proxy() or (config.soundcloud_fallback_proxy(step) if step else None)
+        sess = egress.new_session(proxy, impersonate=IMPERSONATE)     # None, a proxy URL, or the gateway exit ("gateway")
+        sess._sc_step = step
         _local.session = sess
     return sess
 
 
 def _drop_session():
-    sess = getattr(_local, "session", None)
-    _local.session = None
-    if sess is not None:
-        try:
-            sess.close()
-        except Exception:
-            pass
+    sessions.drop(_local)
 
 
 def _escalate():
     """Direct egress (or the current exit) was blocked: run this thread
-    through a fresh residential exit for a while (None configured = just
-    rebuild the session)."""
-    if config.soundcloud_fallback_proxy() is not None:
+    through a fresh exit of the next fallback step for a while (own IP ->
+    the gateway exit -> residential; on the last step it stays there on a
+    fresh exit). None configured = just rebuild the session."""
+    exits = config.soundcloud_fallback_exits()
+    hold = getattr(_local, "step", 1) if getattr(_local, "proxy_until", 0) > time.time() else 0
+    if getattr(_local, "past_gateway", False) and getattr(getattr(_local, "session", None), "_sc_step", hold) > hold:
+        # the refused exit was the one borrowed behind the gateway for this
+        # call's last retry (_retry_fresh): no verdict on the gateway, the
+        # thread keeps its own step and cooldown
+        _drop_session()
+        return
+    step = min(_step() + 1, len(exits))
+    if step:
+        if any(config.gateway_exit(e) for e in exits):     # how often each step is refused is the number to watch
+            print(f"soundcloud: exit refused, thread on fallback step {step} ({exits[step - 1]}) "
+                  f"for {config.SOUNDCLOUD_DIRECT_COOLDOWN} s")
+        _local.step = step
         _local.proxy_until = time.time() + config.SOUNDCLOUD_DIRECT_COOLDOWN
+    _drop_session()
+
+
+def _retry_fresh(attempt):
+    """A transport failure / 5xx, not a refusal: the retry rides a fresh
+    session. While the thread is on the gateway exit step the LAST retry of
+    the call rides the next step (the residential exit), for that call
+    only: the gateway's own errors (its throttle, its 29 s timeout) are no
+    verdict on the exit, so they cost latency, not the call, and must not
+    park the thread on the paid proxy."""
+    if attempt + 1 == config.MAX_RETRIES and _gateway_step(_step()):
+        _local.past_gateway = True
     _drop_session()
 
 
 def dump_debug(name, text):
     """Write a raw response to $SOUNDCLOUD_DEBUG_DIR/<name>.txt."""
-    dbg = os.environ.get("SOUNDCLOUD_DEBUG_DIR", "")
-    if dbg and text:
-        try:
-            os.makedirs(dbg, exist_ok=True)
-            with open(os.path.join(dbg, name + ".txt"), "w") as f:
-                f.write(text)
-        except OSError:
-            pass
+    debug.dump("SOUNDCLOUD_DEBUG_DIR", name, text)
 
 
 # ---- client_id --------------------------------------------------------------------
@@ -175,7 +213,7 @@ def client_id_from_page(html):
     match = _HYDRATION_RE.search(html or "")
     if match:
         try:
-            for entry in json.loads(match.group(1)):
+            for entry in fastjson.loads(match.group(1)):
                 if isinstance(entry, dict) and entry.get("hydratable") == "apiClient":
                     cid = (entry.get("data") or {}).get("id")
                     if cid:
@@ -265,6 +303,7 @@ def api_get(path, params=None, *, label=None, cursor_param=None, url=None):
     refreshed = False
     last = None
     attempt = 0
+    _local.past_gateway = False       # a new call starts on the thread's own step again
     while attempt < config.MAX_RETRIES:
         attempt += 1
         cid, version = client_id()
@@ -275,7 +314,7 @@ def api_get(path, params=None, *, label=None, cursor_param=None, url=None):
             resp = _session().get(url or API + path, params=q, headers=API_HEADERS, timeout=TIMEOUT)
         except Exception as e:
             last = SoundCloudUpstreamError(f"request failed: {type(e).__name__}: {e}")
-            _drop_session()
+            _retry_fresh(attempt)
         else:
             try:
                 _classify(resp, label, has_cursor)
@@ -297,7 +336,7 @@ def api_get(path, params=None, *, label=None, cursor_param=None, url=None):
                 _escalate()
             except SoundCloudUpstreamError as e:
                 last = e
-                _drop_session()
+                _retry_fresh(attempt)
         if attempt < config.MAX_RETRIES:
             time.sleep(config.RETRY_BACKOFF * attempt)
     raise last
@@ -307,19 +346,21 @@ def page_get(url, params=None, *, headers=None, label=None):
     """GET a non-api page (oembed, waveform JSON, short-link redirect) ->
     the curl response (raises on transport errors / 5xx / blocks)."""
     last = None
+    _local.past_gateway = False       # a new call starts on the thread's own step again
     for attempt in range(1, config.MAX_RETRIES + 1):
         try:
             resp = _session().get(url, params=params, headers=headers or PAGE_HEADERS,
                                   timeout=TIMEOUT, allow_redirects=False)
         except Exception as e:
             last = SoundCloudUpstreamError(f"request failed: {type(e).__name__}: {e}")
-            _drop_session()
+            _retry_fresh(attempt)
         else:
             if resp.status_code in (403, 429):
                 last = SoundCloudBlocked(f"HTTP {resp.status_code} on {label or url}")
                 _escalate()
             elif resp.status_code >= 500:
                 last = SoundCloudUpstreamError(f"HTTP {resp.status_code} on {label or url}")
+                _retry_fresh(attempt)
             else:
                 return resp
         if attempt < config.MAX_RETRIES:
@@ -455,13 +496,7 @@ def hydrate(tracks, playlist_id=None, secret_token=None):
 def run_parallel(fns):
     """Run zero-arg callables in parallel; results align with `fns`.
     Exceptions propagate from the first failing call."""
-    if not fns:
-        return []
-    if len(fns) == 1:
-        return [fns[0]()]
-    with ThreadPoolExecutor(max_workers=min(FANOUT_WORKERS, len(fns))) as ex:
-        futures = [ex.submit(fn) for fn in fns]
-        return [f.result() for f in futures]
+    return fanout.per_call(fns, FANOUT_WORKERS)
 
 
 if __name__ == "__main__":

@@ -26,11 +26,14 @@ Upstream fields dropped on purpose (and why):
   * suggestion highlight markup (<b>…</b>) is stripped.
 """
 import base64
-import json
+import fastjson
 import re
 from urllib.parse import parse_qs, urlparse
 
 from datetime import datetime, timezone
+from scraper_utils.values import bool_or_none, to_int
+from scraper_utils.text import stripped as text
+from scraper_utils.dates import iso_day as iso_date, iso_utc as iso_datetime
 
 SITE = "https://soundcloud.com"
 _SIZE_RE = re.compile(r"-(large|t\d+x\d+|crop|original|small|badge|tiny|mini)\.(jpg|jpeg|png|gif)", re.I)
@@ -41,34 +44,8 @@ _PRESET_RE = re.compile(r"^(mp3|aac|opus|abr)_(\d+)(k)?", re.I)
 
 
 # ---- value helpers -------------------------------------------------------------
-# (kept local rather than imported from another site's package so this module
-# stands alone — the open-source kit ships it verbatim)
-
-def to_int(value):
-    try:
-        return int(value) if value not in (None, "") else None
-    except (TypeError, ValueError):
-        return None
-
-
-def iso_date(value):
-    """'2014-06-20T00:00:00Z' -> '2014-06-20'; junk -> None."""
-    if not value or not isinstance(value, str):
-        return None
-    return value[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", value) else None
-
-
-def iso_datetime(value):
-    """'2023-05-17T14:41:20Z' -> same (UTC, second precision); junk -> None."""
-    if not value or not isinstance(value, str):
-        return None
-    try:
-        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone.utc)
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+# (the generic ones come from scraper_utils; the rest are kept local rather than
+# imported from another site's package)
 
 
 def duration_text(ms):
@@ -79,14 +56,6 @@ def duration_text(ms):
     hours, rest = divmod(ms // 1000, 3600)
     minutes, secs = divmod(rest, 60)
     return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
-
-
-def text(value):
-    """Trimmed string or None ('' / whitespace -> None)."""
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    return value or None
 
 
 def image(url):
@@ -140,10 +109,6 @@ def purchase(obj):
 
 def lower(value):
     return value.lower() if isinstance(value, str) and value else None
-
-
-def bool_or_none(value):
-    return value if isinstance(value, bool) else None
 
 
 # ---- users -------------------------------------------------------------------------
@@ -511,7 +476,7 @@ def link_expiry(link):
     if epoch is None and query.get("Policy"):
         raw = query["Policy"][0].replace("-", "+").replace("_", "=").replace("~", "/")
         try:
-            policy = json.loads(base64.b64decode(raw + "=" * (-len(raw) % 4)))
+            policy = fastjson.loads(base64.b64decode(raw + "=" * (-len(raw) % 4)))
             epoch = to_int(policy["Statement"][0]["Condition"]["DateLessThan"]["AWS:EpochTime"])
         except Exception:
             epoch = None
@@ -582,4 +547,3 @@ def cursor_page(entries, body, key):
     # tracks, unknown kinds) must not end the pagination early
     nxt = next_offset(body) if (entries or collection(body)) else None
     return {key: entries, "next_cursor": nxt, "has_more": bool(nxt)}
-

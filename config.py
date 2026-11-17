@@ -37,6 +37,16 @@ def soundcloud_proxy():
     return os.environ.get("SOUNDCLOUD_PROXY") or None
 
 
-def soundcloud_fallback_proxy():
+def soundcloud_fallback_proxy(*args, **kwargs):
     """Proxy for a blocked worker (None = no fallback; see above)."""
     return None
+
+
+# ---- added by the sync: defaults for a direct run ----
+def gateway_exit(exit=None):
+    return None
+
+
+def soundcloud_fallback_exits():
+    return ()
+
