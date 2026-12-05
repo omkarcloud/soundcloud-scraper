@@ -102,7 +102,7 @@ All 42 endpoints are now live at `http://localhost:8000`.
 | Batch Tracks | `/tracks/batch` | Up to 50 tracks in one call |
 | Track Stream Links | `/tracks/stream` | Playable MP3 and HLS links with bitrate and expiry |
 | Track Comments | `/tracks/comments` | Timed comments with their position in the track |
-| Track Likers / Reposters | `/tracks/likers`, `/tracks/reposters` | Everyone who liked or reposted, newest first |
+| Track Likers / Reposters | `/tracks/likers`, `/tracks/reposters` | Everyone who liked or reposted, newest first, with bio emails and, on request, social links |
 | Related Tracks | `/tracks/related` | Up to 50 tracks SoundCloud relates to it |
 | Track Playlists | `/tracks/playlists` | Public playlists and albums containing the track |
 | Track / Artist Station | `/tracks/station`, `/users/station` | SoundCloud's endless mix, every track in full |
@@ -112,12 +112,12 @@ All 42 endpoints are now live at `http://localhost:8000`.
 | User Tracks / Popular Tracks | `/users/tracks`, `/users/popular-tracks` | Every upload, or the profile's top tracks |
 | User Playlists | `/users/playlists` | Playlists and albums with track counts |
 | User Likes / Reposts / Activity | `/users/likes`, `/users/reposts`, `/users/activity` | What they liked, reposted and posted, dated |
-| User Followers / Followings | `/users/followers`, `/users/followings` | Full follower graph with profile details |
+| User Followers / Followings | `/users/followers`, `/users/followings` | Full follower graph with profile details, bio emails and, on request, social links |
 | User Comments | `/users/comments` | Their comments, each with its track |
 | Related Artists | `/users/related-artists` | SoundCloud's "Fans also like" artists |
 | User Spotlight / Social Links | `/users/spotlight`, `/users/social-links` | Pinned tracks and every website and social link |
 | Playlist Details / Tracks | `/playlists/details`, `/playlists/tracks` | Playlist or album with every track numbered |
-| Playlist Likers / Reposters | `/playlists/likers`, `/playlists/reposters` | Everyone who liked or reposted it |
+| Playlist Likers / Reposters | `/playlists/likers`, `/playlists/reposters` | Everyone who liked or reposted it, with bio emails and, on request, social links |
 | Top 50 Charts | `/charts/top-50` | Official weekly US and UK Top 50s, ranked |
 | Trending Chart | `/charts/trending` | Trending top 100 with trending scores |
 | Trending by Genre | `/charts/trending-by-genre` | Trending playlist for one of 20 genres |
