@@ -129,6 +129,9 @@ def test_user():
     assert u["username"] == "Ed Sheeran" and u["is_verified"] is True
     assert u["banner_link"].startswith("https://") and u["stats"]["tracks"] > 0
     assert u["city"] is None                       # "" -> null
+    assert u["emails"] == []                       # "Ed Sheeran x": no address in the bio
+    booking = P.user({**fx("user"), "description": "BOOKING:\nBillieEilishBooking@paradigmagency.com"})
+    assert booking["emails"] == ["billieeilishbooking@paradigmagency.com"]
 
 
 def test_playlist_and_station():

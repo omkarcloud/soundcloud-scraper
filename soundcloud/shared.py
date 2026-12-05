@@ -1,12 +1,13 @@
 """Helpers shared by the SoundCloud endpoint modules: numeric-offset pages,
-cursor pages, station hydration and the in-process lookup tables (chart
-selections, trending-by-genre shelves) several routes resolve names
-against."""
+cursor pages, the lists of profiles (with their social links on request),
+station hydration and the in-process lookup tables (chart selections,
+trending-by-genre shelves) several routes resolve names against."""
 import threading
 import time
 
 from soundcloud import parsers as P
-from soundcloud.fetch import api_get, collection, hydrate, next_offset
+from soundcloud.fetch import (SoundCloudBadRequest, SoundCloudNotFound, SoundCloudUpstreamError, api_get,
+                              collection, hydrate, next_offset, run_parallel)
 
 
 LOOKUP_TTL = 3600          # seconds an in-process lookup table is reused
@@ -61,6 +62,35 @@ def cursor_list(path, cursor, limit, key, *, parser=P.item, params=None, label=N
     if prepare:
         raw = prepare(raw)
     return P.cursor_page(P.items(raw, parser), body, key)
+
+
+def social_links_of(uid):
+    """The links a profile shows next to its bio (website, Instagram,
+    Spotify, …). Only the URN form of the id works here: the bare number
+    answers 400."""
+    body = api_get(f"/users/soundcloud:users:{uid}/web-profiles", label=f"social links of user {uid}")
+    return P.items(body if isinstance(body, list) else [], P.web_profile)
+
+
+def _social_links_or_none(uid):
+    try:
+        return social_links_of(uid)
+    except (SoundCloudUpstreamError, SoundCloudBadRequest, SoundCloudNotFound):
+        return None
+
+
+def profile_list(path, cursor, limit, label, include_social_links=False):
+    """One cursor page of a list of profiles (followers, followings, likers,
+    reposters) -> {users, next_cursor, has_more}. With include_social_links
+    every profile also carries `social_links`: one call per profile, run
+    side by side; a profile whose call fails gets None, so one refused call
+    does not cost the page."""
+    page = cursor_list(path, cursor, limit, "users", parser=P.user, label=label)
+    if include_social_links:
+        found = run_parallel([lambda uid=u["id"]: _social_links_or_none(uid) for u in page["users"]])
+        for profile, links in zip(page["users"], found):
+            profile["social_links"] = links
+    return page
 
 
 def station(obj, limit):

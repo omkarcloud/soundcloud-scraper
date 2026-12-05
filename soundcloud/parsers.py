@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, urlparse
 
 from datetime import datetime, timezone
 from scraper_utils.values import bool_or_none, to_int
-from scraper_utils.text import stripped as text
+from scraper_utils.text import emails_in, stripped as text
 from scraper_utils.dates import iso_day as iso_date, iso_utc as iso_datetime
 
 SITE = "https://soundcloud.com"
@@ -133,7 +133,8 @@ def user_summary(obj):
 
 
 def user(obj):
-    """A full user (details, followers, likers, search hits…)."""
+    """A full user (details, followers, likers, search hits…). `emails` are
+    the addresses written in the bio (booking, management, press)."""
     if not isinstance(obj, dict) or not obj.get("id"):
         return None
     badges = obj.get("badges") or {}
@@ -145,6 +146,7 @@ def user(obj):
         "permalink": text(obj.get("permalink")),
         "full_name": text(obj.get("full_name")),
         "description": text(obj.get("description")),
+        "emails": emails_in(obj.get("description")),
         "city": text(obj.get("city")),
         "country_code": text(obj.get("country_code")),
         "stats": {

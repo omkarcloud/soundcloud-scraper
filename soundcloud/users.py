@@ -6,27 +6,21 @@ from soundcloud import parsers as P
 from soundcloud import refs
 from soundcloud.fetch import (api_get, collection, fetch_object, object_id,
                               tracks_by_ids)
-from soundcloud.shared import cursor_list, paged, station as station_body
-
-
-def _web_profiles(uid):
-    # the bare numeric id answers 400 here: only the URN form works
-    body = api_get(f"/users/soundcloud:users:{uid}/web-profiles", label=f"social links of user {uid}")
-    return P.items(body if isinstance(body, list) else [], P.web_profile)
+from soundcloud.shared import cursor_list, paged, profile_list, social_links_of, station as station_body
 
 
 def user_details(user):
     """Full profile: bio, location, counters, badges, avatar and banner,
     plus the social / website links shown on the profile."""
     obj = fetch_object(user, "user")
-    links = _web_profiles(obj["id"])
+    links = social_links_of(obj["id"])
     return {**P.user(obj), "social_links": links}
 
 
 def user_social_links(user):
     """Only the profile's website / social links (Instagram, Spotify, …)."""
     uid = object_id(user, "user")
-    return {"user_id": uid, "social_links": _web_profiles(uid)}
+    return {"user_id": uid, "social_links": social_links_of(uid)}
 
 
 def user_tracks(user, cursor=None, limit=50):
@@ -91,18 +85,20 @@ def user_activity(user, cursor=None, limit=50):
                                           parser=P.activity, label=f"activity of user {uid}")}
 
 
-def user_followers(user, cursor=None, limit=50):
-    """Users following this user, most recent first."""
+def user_followers(user, cursor=None, limit=50, include_social_links=False):
+    """Users following this user, most recent first (with
+    include_social_links, each with its social_links)."""
     uid = object_id(user, "user")
-    return {"user_id": uid, **cursor_list(f"/users/{uid}/followers", cursor, limit, "users",
-                                          parser=P.user, label=f"followers of user {uid}")}
+    return {"user_id": uid, **profile_list(f"/users/{uid}/followers", cursor, limit,
+                                           f"followers of user {uid}", include_social_links)}
 
 
-def user_followings(user, cursor=None, limit=50):
-    """Users this user follows, most recent first."""
+def user_followings(user, cursor=None, limit=50, include_social_links=False):
+    """Users this user follows, most recent first (with
+    include_social_links, each with its social_links)."""
     uid = object_id(user, "user")
-    return {"user_id": uid, **cursor_list(f"/users/{uid}/followings", cursor, limit, "users",
-                                          parser=P.user, label=f"followings of user {uid}")}
+    return {"user_id": uid, **profile_list(f"/users/{uid}/followings", cursor, limit,
+                                           f"followings of user {uid}", include_social_links)}
 
 
 def user_comments(user, cursor=None, limit=50):

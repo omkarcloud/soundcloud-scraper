@@ -5,7 +5,7 @@ from soundcloud import parsers as P
 from soundcloud import refs
 from soundcloud.fetch import (SoundCloudNotFound, api_get, collection, fetch_object, object_id,
                               page_get, run_parallel, tracks_by_ids)
-from soundcloud.shared import cursor_list, paged, station as station_body
+from soundcloud.shared import paged, profile_list, station as station_body
 
 RELATED_MAX = 50              # /related serves one page of at most 50
 
@@ -105,18 +105,20 @@ def track_comments(track, page=1, limit=50):
     return {"track_id": tid, "comments": items, "pagination": pagination}
 
 
-def track_likers(track, cursor=None, limit=50):
-    """Users who liked the track, most recent first."""
+def track_likers(track, cursor=None, limit=50, include_social_links=False):
+    """Users who liked the track, most recent first (with
+    include_social_links, each with its social_links)."""
     tid = object_id(track, "track")
-    return {"track_id": tid, **cursor_list(f"/tracks/{tid}/likers", cursor, limit, "users",
-                                           parser=P.user, label=f"likers of track {tid}")}
+    return {"track_id": tid, **profile_list(f"/tracks/{tid}/likers", cursor, limit,
+                                            f"likers of track {tid}", include_social_links)}
 
 
-def track_reposters(track, cursor=None, limit=50):
-    """Users who reposted the track, most recent first."""
+def track_reposters(track, cursor=None, limit=50, include_social_links=False):
+    """Users who reposted the track, most recent first (with
+    include_social_links, each with its social_links)."""
     tid = object_id(track, "track")
-    return {"track_id": tid, **cursor_list(f"/tracks/{tid}/reposters", cursor, limit, "users",
-                                           parser=P.user, label=f"reposters of track {tid}")}
+    return {"track_id": tid, **profile_list(f"/tracks/{tid}/reposters", cursor, limit,
+                                            f"reposters of track {tid}", include_social_links)}
 
 
 def related_tracks(track, limit=20):

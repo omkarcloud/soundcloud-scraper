@@ -19,7 +19,7 @@ Two pagination styles, matching what SoundCloud itself allows:
 """
 from marshmallow import ValidationError, fields, validate
 
-from schema_fields import (BaseSchema, ChoiceField, PageField, PageSizeField, QueryField, RefField,
+from schema_fields import (BaseSchema, ChoiceField, Flag, PageField, PageSizeField, QueryField, RefField,
                            StrippedString)
 from soundcloud import refs
 
@@ -168,8 +168,10 @@ class TrackCommentsSchema(TrackSchema):
 
 
 class TrackCursorSchema(TrackSchema):
+    """The track's likers / reposters."""
     cursor = CursorField()
     limit = PageSizeField(default=50, max_size=200)
+    include_social_links = Flag(load_default=False)
 
 
 class TrackRelatedSchema(TrackSchema):
@@ -199,6 +201,11 @@ class UserCursorSchema(UserSchema):
     limit = PageSizeField(default=50, max_size=200)
 
 
+class UserProfileListSchema(UserCursorSchema):
+    """The user's followers / followings."""
+    include_social_links = Flag(load_default=False)
+
+
 class UserLikesSchema(UserCursorSchema):
     type = ChoiceField(LIKE_TYPES, load_default="all")
 
@@ -225,8 +232,10 @@ class PlaylistTracksSchema(PlaylistSchema):
 
 
 class PlaylistCursorSchema(PlaylistSchema):
+    """The playlist's likers / reposters."""
     cursor = CursorField()
     limit = PageSizeField(default=50, max_size=200)
+    include_social_links = Flag(load_default=False)
 
 
 # ---- charts / discover ------------------------------------------------------------------
